@@ -1,6 +1,6 @@
-functions inventoried: 20
+functions inventoried: 22
   src/api.py:_reason_missing
-  src/api.py:_all_unavailable
+  src/api.py:_has_routable_model
   src/api.py:force_open_endpoint
   src/api.py:force_close_endpoint
   src/api.py:get_breaker_status_endpoint
@@ -12,6 +12,8 @@ functions inventoried: 20
   src/breaker.py:force_open
   src/breaker.py:force_close
   src/breaker.py:fallback_name
+  src/breaker.py:is_routable
+  src/breaker.py:routable_fallback
   src/breaker.py:route
   src/models.py:default_store
   src/models.py:record_usage

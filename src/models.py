@@ -41,6 +41,7 @@ class ProbeResult:
     ok: bool
     latency_ms: int
     checked_at: str
+    error: str = ""
 
 
 @dataclass

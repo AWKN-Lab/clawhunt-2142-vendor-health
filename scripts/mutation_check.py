@@ -6,7 +6,7 @@ behaviour and MISSED when the buggy code still passes the scenario.
 
 M1: force-open is a no-op -> AC1 (breaker state open) must fail.
 M2: reason check removed -> AC2 (no reason returns 400) must fail.
-M3: readyz ignores availability -> AC3 (all down returns 503) must fail.
+M3: readyz ignores routability -> AC3 (all down returns 503) must fail.
 M4: healthz follows readyz -> AC3 (healthz still 200) must fail.
 M5: probe usage recorded under gw.probe -> AC4 (gw.health count) must fail.
 M6: fallback routing removed -> AC1 (calls go to fallback) must fail.
@@ -71,12 +71,12 @@ def m2_reason_check_removed():
 def m3_readyz_ignores_availability():
     store = default_store()
     pr.probe_all(store, probe_fail, checked_at="2026-11-28T00:00:00+00:00")
-    real = api._all_unavailable
-    api._all_unavailable = lambda s: False  # type: ignore[method-assign]
+    real = api._has_routable_model
+    api._has_routable_model = lambda s: True  # type: ignore[method-assign]
     try:
         status, _ = api.readyz(store)
     finally:
-        api._all_unavailable = real
+        api._has_routable_model = real
     # AC3 demands 503 when every model is unavailable.
     return status != 503
 

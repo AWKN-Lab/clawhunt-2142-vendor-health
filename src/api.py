@@ -16,10 +16,16 @@ def _reason_missing(body: dict | None) -> bool:
     return not isinstance(reason, str) or not reason.strip()
 
 
-def _all_unavailable(store: Store) -> bool:
+def _has_routable_model(store: Store) -> bool:
+    """True when at least one model is healthy AND its breaker closed.
+
+    Readiness is judged by actual routability: a model that is healthy
+    but manually force-opened cannot take calls, so it does not count.
+    """
     if not store.models:
-        return True
-    return all(not model.available for model in store.models.values())
+        return False
+    return any(
+        breaker.is_routable(store, name) for name in store.models)
 
 
 def force_open_endpoint(store: Store, model_name: str,
@@ -69,9 +75,13 @@ def list_breakers_endpoint(store: Store) -> tuple[int, dict]:
 
 
 def readyz(store: Store) -> tuple[int, dict]:
-    """GET /readyz: 503 when every model is unavailable, else 200 (AC3)."""
-    if _all_unavailable(store):
-        return 503, {"status": "not_ready", "reason": "all models unavailable"}
+    """GET /readyz: 503 when no model can actually take a call, else 200.
+
+    A model counts only when healthy and its breaker closed (AC3).
+    """
+    if not _has_routable_model(store):
+        return 503, {"status": "not_ready",
+                     "reason": "no routable model available"}
     return 200, {"status": "ready"}
 
 

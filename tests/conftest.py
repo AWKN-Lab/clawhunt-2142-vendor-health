@@ -27,3 +27,14 @@ def probe_mixed(model_name: str) -> tuple[bool, int]:
     if model_name == "vendor-alpha":
         return False, 0
     return True, 9
+
+
+def probe_raise_mid(model_name: str) -> tuple[bool, int]:
+    # vendor-beta (the middle model, alphabetically) raises; the rest ok.
+    if model_name == "vendor-beta":
+        raise RuntimeError("fictional probe transport error")
+    return True, 9
+
+
+def probe_raise_all(model_name: str) -> tuple[bool, int]:
+    raise RuntimeError("fictional probe transport error")

@@ -10,6 +10,15 @@ from __future__ import annotations
 from src.models import BreakerState, Store
 
 
+class NoRoutableModelError(RuntimeError):
+    """Raised when no model can take a call (fail-closed).
+
+    The primary breaker is open and every fallback is itself open or
+    unhealthy. The caller must return an error, never silently fall
+    back to an open model.
+    """
+
+
 def get_breaker(store: Store, model_name: str):
     return store.breakers.get(model_name)
 
@@ -51,16 +60,44 @@ def fallback_name(store: Store) -> str | None:
     return None
 
 
+def is_routable(store: Store, model_name: str) -> bool:
+    """A model can take a call only when healthy AND its breaker closed."""
+    model = store.models.get(model_name)
+    if model is None:
+        return False
+    return bool(model.available) and not is_open(store, model_name)
+
+
+def routable_fallback(store: Store, model_name: str) -> str | None:
+    """First fallback model that is itself healthy and not open.
+
+    A fallback whose own breaker is open, or which is unhealthy, is
+    never returned. Returns None when no fallback is usable.
+    """
+    for model in store.models.values():
+        if model.is_fallback and model.name != model_name:
+            if is_routable(store, model.name):
+                return model.name
+    return None
+
+
 def route(store: Store, model_name: str) -> str:
     """Pick the model a call should actually go to.
 
     Breaker state is consulted first: an open breaker routes the call
-    to the fallback model. A closed breaker routes to the requested
-    model. This is the only routing path; callers must not call a
-    vendor model without going through route().
+    to a fallback model, but only to a fallback that is itself healthy
+    and not open. When the primary is open and no fallback is usable,
+    routing fails closed with NoRoutableModelError: the call is
+    refused instead of being sent to an open or unhealthy model, and
+    the open primary itself is never returned. A closed breaker routes
+    to the requested model. This is the only routing path; callers
+    must not call a vendor model without going through route().
     """
     if is_open(store, model_name):
-        fallback = fallback_name(store)
-        if fallback is not None and fallback != model_name:
+        fallback = routable_fallback(store, model_name)
+        if fallback is not None:
             return fallback
+        raise NoRoutableModelError(
+            "no routable model: %s is open and no fallback is "
+            "healthy and closed" % model_name)
     return model_name

@@ -9,9 +9,15 @@ AC4: probe calls are counted in usage under the gw.health function.
 from __future__ import annotations
 
 from src import api, breaker
+try:
+    from src.breaker import NoRoutableModelError
+except ImportError:  # old code: no fail-closed error type yet (control run)
+    class NoRoutableModelError(RuntimeError):
+        pass
 from src.models import BreakerState
 from src.probe import probe_all, probe_one
-from tests.conftest import probe_fail, probe_mixed, probe_ok
+from tests.conftest import (probe_fail, probe_mixed, probe_ok,
+                            probe_raise_all, probe_raise_mid)
 
 
 # AC1: force-open -> state open, calls route to the fallback model.
@@ -184,3 +190,104 @@ def test_force_open_unknown_model_returns_404(store):
     status, _ = api.force_open_endpoint(
         store, "vendor-nope", {"reason": "drill"})
     assert status == 404
+
+
+# M1 (GPT rework): fallback selection must check the fallback's own
+# breaker and health, and fail closed when no fallback is usable.
+
+def test_m1_fallback_breaker_open_raises(store):
+    api.force_open_endpoint(
+        store, "vendor-alpha", {"reason": "fictional outage drill"})
+    api.force_open_endpoint(
+        store, "vendor-beta", {"reason": "fictional outage drill"})
+    import pytest as _pytest
+    with _pytest.raises(NoRoutableModelError):
+        breaker.route(store, "vendor-alpha")
+
+
+def test_m1_fallback_unhealthy_raises(store):
+    api.force_open_endpoint(
+        store, "vendor-alpha", {"reason": "fictional outage drill"})
+    store.models["vendor-beta"].available = False
+    import pytest as _pytest
+    with _pytest.raises(NoRoutableModelError):
+        breaker.route(store, "vendor-alpha")
+
+
+def test_m1_all_breakers_open_raises(store):
+    for name in ("vendor-alpha", "vendor-beta", "vendor-gamma"):
+        api.force_open_endpoint(
+            store, name, {"reason": "fictional outage drill"})
+    import pytest as _pytest
+    with _pytest.raises(NoRoutableModelError):
+        breaker.route(store, "vendor-alpha")
+
+
+def test_m1_route_never_returns_open_fallback(store):
+    api.force_open_endpoint(
+        store, "vendor-alpha", {"reason": "fictional outage drill"})
+    api.force_open_endpoint(
+        store, "vendor-beta", {"reason": "fictional outage drill"})
+    import pytest as _pytest
+    with _pytest.raises(NoRoutableModelError):
+        breaker.route(store, "vendor-alpha")
+    # Fail-closed: the open primary itself must never be returned either.
+    assert store.breakers["vendor-alpha"].state == BreakerState.OPEN
+
+
+# M2 (GPT rework): /readyz must judge actual routability, not health alone.
+
+def test_m2_all_breakers_open_readyz_503(store):
+    for name in ("vendor-alpha", "vendor-beta", "vendor-gamma"):
+        api.force_open_endpoint(
+            store, name, {"reason": "fictional outage drill"})
+    status, body = api.readyz(store)
+    assert status == 503
+    assert body["status"] == "not_ready"
+    status, body = api.healthz(store)
+    assert status == 200
+
+
+def test_m2_only_routable_models_open_readyz_503(store):
+    probe_all(store, probe_mixed, checked_at="2026-11-28T00:00:00+00:00")
+    api.force_open_endpoint(
+        store, "vendor-beta", {"reason": "fictional outage drill"})
+    api.force_open_endpoint(
+        store, "vendor-gamma", {"reason": "fictional outage drill"})
+    status, _ = api.readyz(store)
+    assert status == 503
+
+
+def test_m2_one_routable_model_readyz_200(store):
+    probe_all(store, probe_mixed, checked_at="2026-11-28T00:00:00+00:00")
+    api.force_open_endpoint(
+        store, "vendor-beta", {"reason": "fictional outage drill"})
+    # vendor-gamma is still healthy and its breaker closed: routable.
+    status, _ = api.readyz(store)
+    assert status == 200
+
+
+# M3 (GPT rework): a probe exception must not abort the probe run;
+# the failure record and usage count must still be written.
+
+def test_m3_probe_exception_records_failure_and_continues(store):
+    results = probe_all(store, probe_raise_mid,
+                        checked_at="2026-11-28T00:00:00+00:00")
+    assert len(results) == 3
+    assert len(store.probe_history) == 3
+    by_name = {r.model_name: r for r in results}
+    assert by_name["vendor-beta"].ok is False
+    assert by_name["vendor-alpha"].ok is True
+    assert by_name["vendor-gamma"].ok is True
+    assert store.models["vendor-beta"].available is False
+    assert store.models["vendor-gamma"].available is True
+    assert store.usage_count("gw.health") == 3
+
+
+def test_m3_probe_one_exception_records_failure_and_usage(store):
+    result = probe_one(store, "vendor-alpha", probe_raise_all,
+                       checked_at="2026-11-28T00:00:00+00:00")
+    assert result.ok is False
+    assert len(store.probe_history) == 1
+    assert store.models["vendor-alpha"].available is False
+    assert store.usage_count("gw.health") == 1
